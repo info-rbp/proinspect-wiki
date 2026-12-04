@@ -1,0 +1,10 @@
+data/
+*.sqlite
+*.sqlite-*
+.env
+.env.*
+node_modules/
+coverage/
+users.json
+*.pem
+*.key
