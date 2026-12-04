@@ -12,3 +12,29 @@ test('empty foundation, unassigned identities, scoped review, prior publication,
 test('text upload, independent review, scoped download; binary remains quarantined',async()=>{const {wiki,db,objects}=make();const f=new FormData();f.set('category','corporate-01');f.set('title','Synthetic document');f.set('file',new File(['searchable synthetic text'],'sample.txt'));const r=await call(wiki,editor,'/documents',f);assert.equal(r.status,303);const path=r.headers.get('location'),id=path.split('/').pop(),d=db.prepare('SELECT * FROM documents WHERE id=?').get(id);assert.equal(objects.size,1);assert.equal((await call(wiki,reader,path)).status,404);assert.equal((await call(wiki,editor,path+'/download/'+d.latest)).status,404);assert.equal((await call(wiki,reviewer,'/documents/review',{id,expected:d.latest,action:'publish'})).status,303);assert.match(await (await call(wiki,reader,'/search?q=searchable')).text(),/Synthetic document/);assert.equal((await call(wiki,other,path+'/download/'+d.latest)).status,404);assert.equal(await (await call(wiki,reader,path+'/download/'+d.latest)).text(),'searchable synthetic text');const binary=new FormData();binary.set('category','corporate-01');binary.set('title','Synthetic PDF');binary.set('file',new File(['%PDF-1.4 test'],'sample.pdf'));const br=await call(wiki,editor,'/documents',binary);assert.equal(br.status,303);const bid=br.headers.get('location').split('/').pop(),b=db.prepare('SELECT * FROM documents WHERE id=?').get(bid);assert.equal((await call(wiki,reviewer,'/documents/review',{id:bid,expected:b.latest,action:'publish'})).status,409);assert.equal((await call(wiki,editor,br.headers.get('location')+'/download/'+b.latest)).status,404);await assert.rejects(()=>inspectFile(new File(['not PDF'],'fake.pdf')),{status:415});db.close();});
 test('outer Worker rejects unverified and alternate host',async()=>{assert.equal((await worker.fetch(new Request(origin),{})).status,401);assert.equal((await worker.fetch(new Request('https://example.invalid'),{})).status,404);});
 test('Access JWT verifies signed audience and rejects tampering',async()=>{const keys=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);const jwk=await crypto.subtle.exportKey('jwk',keys.publicKey);jwk.kid='synthetic';const b64=o=>Buffer.from(JSON.stringify(o)).toString('base64url');const issuer='https://synthetic.cloudflareaccess.com',audience='wiki-test',now=1700000000;const body=b64({alg:'RS256',kid:jwk.kid})+'.'+b64({iss:issuer,aud:[audience],iat:now-1,exp:now+3600,email:admin,type:'app'});const signature=Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',keys.privateKey,new TextEncoder().encode(body))).toString('base64url');const fetcher=async()=>new Response(JSON.stringify({keys:[jwk]}));assert.equal(await verifyAccess(body+'.'+signature,{issuer,audience},fetcher,now),admin);assert.equal(await verifyAccess(body+'.'+signature,{issuer,audience:'wrong'},fetcher,now),null);assert.equal(await verifyAccess(body+'.'+signature,{issuer,audience},fetcher,now+3601),null);assert.equal(await verifyAccess(body+'.'+signature.slice(0,-5)+'aaaaa',{issuer,audience},fetcher,now),null);});
+
+test('verified Access runtime context takes precedence, bound to wiki audience',async()=>{
+ const {resolveAccess}=await import('../cloudflare/access.mjs');
+ const req=new Request(origin,{headers:{'x-wiki-verified-email':'spoof@example.invalid'}});
+ const env={ACCESS_AUD:'wiki-test',ACCESS_ISSUER:'https://synthetic.cloudflareaccess.com'};
+ const mustNotVerify=async()=>{throw Error('unexpected fallback');};
+ assert.deepEqual(await resolveAccess(req,env,{access:{aud:'wiki-test',getIdentity:async()=>({email:admin.toUpperCase()})}},mustNotVerify),{email:admin,reason:'verified_context'});
+ assert.deepEqual(await resolveAccess(req,env,{access:{aud:'other-app',getIdentity:async()=>({email:admin})}},mustNotVerify),{email:null,reason:'context_audience_mismatch'});
+ assert.deepEqual(await resolveAccess(req,env,undefined,mustNotVerify),{email:null,reason:'missing_assertion'});
+});
+test('signed application cookie fallback, assertion priority, ambiguous cookies rejected',async()=>{
+ const {resolveAccess}=await import('../cloudflare/access.mjs');
+ const env={ACCESS_AUD:'wiki-test',ACCESS_ISSUER:'https://synthetic.cloudflareaccess.com'};
+ const verify=async(t,c)=>{assert.equal(c.audience,'wiki-test');return t==='valid-synthetic'?admin:null;};
+ const r=await resolveAccess(new Request(origin,{headers:{cookie:'CF_Authorization=valid-synthetic'}}),env,undefined,verify);
+ assert.deepEqual(r,{email:admin,reason:'verified_application_cookie'});
+ assert.deepEqual(await resolveAccess(new Request(origin,{headers:{cookie:'CF_Authorization=valid-synthetic','cf-access-jwt-assertion':'invalid'}}),env,undefined,verify),{email:null,reason:'invalid_assertion'});
+ assert.deepEqual(await resolveAccess(new Request(origin,{headers:{cookie:'CF_Authorization=valid-synthetic; CF_Authorization=other'}}),env,undefined,verify),{email:null,reason:'missing_assertion'});
+});
+test('verified identity forwards to private Durable Object; client header never trusted',async()=>{
+ const env={ACCESS_AUD:'wiki-test',ACCESS_ISSUER:'https://synthetic.cloudflareaccess.com',WIKI:{idFromName:s=>s,get:()=>({fetch:async req=>new Response(req.headers.get('x-wiki-verified-email')+'|'+(req.headers.get('cookie')===null))})}};
+ const request=new Request(origin,{headers:{'x-wiki-verified-email':'spoof@example.invalid',cookie:'other=secret'}});
+ const r=await worker.fetch(request,env,{access:{aud:'wiki-test',getIdentity:async()=>({email:admin})}});
+ assert.equal(await r.text(),admin+'|true');
+ assert.equal((await worker.fetch(request,env,undefined)).status,401);
+});

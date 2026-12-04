@@ -9,3 +9,6 @@ Private original object keys are generated, not supplied by users. Upload limit 
 
 ## Release gates
 Verify unit and integration checks, Access login and logout with real authorized identity, denied unauthenticated and alternate-host requests, grant isolation, stale writes, independent reviews, file quarantine, backup/restore (including R2), orphan reconciliation, release rollback and independent security acceptance before confidential business content is imported. Durable Object and R2 persistence are distinct; coordinate backups. No external imports, WYSIWYG, nested dynamic category management, binary scanning/extraction, assistant or automated backups in this increment.
+
+## Access handoff correction
+Cloudflare Access can authenticate a browser but the original header-only verifier can still fail. Prefer the platform-provided verified `ctx.access` context, compare its audience to the configured wiki application, and read `getIdentity()`. If the context is unavailable or has no identity, verify the signed application assertion (or application cookie if no assertion is present) against the configured issuer and audience. Reject wrong audiences and unsigned identity headers. Failure logs contain only a fixed reason code, no credentials or identity data. A successful live administrator session is required for production acceptance.
