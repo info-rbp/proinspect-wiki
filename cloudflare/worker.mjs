@@ -1,6 +1,6 @@
 import {spaces} from './taxonomy.mjs';
 import {css} from './theme.mjs';
-import {verifyAccess} from './access.mjs';
+import {resolveAccess} from './access.mjs';
 const ORIGIN='https://wiki.proinspect.systems', LIMIT=10*1024*1024;
 const esc=v=>String(v??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 const e=esc, uuid=()=>crypto.randomUUID(), at=()=>new Date().toISOString();
@@ -227,10 +227,14 @@ export class WikiData{
   }catch(error){return html('Request unavailable',panel('<h1>Request unavailable</h1><p>'+e(error.status?error.message:'An internal error occurred.')+'</p>'+link('/','Return to knowledge home')),error.status??500);}
  }
 }
-export default {async fetch(request,env){
+export default {async fetch(request,env,ctx){
  const url=new URL(request.url);if(url.origin!==ORIGIN)return response('Not found.',404);
- const email=await verifyAccess(request.headers.get('cf-access-jwt-assertion'),{issuer:env.ACCESS_ISSUER,audience:env.ACCESS_AUD});
- if(!email)return response('Verified Cloudflare Access login required.',401);
+ const {email,reason}=await resolveAccess(request,env,ctx);
+ if(!email){
+  // Never log tokens, cookies, email addresses or identity payloads.
+  console.warn('wiki_access_rejected',reason);
+  return response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ProInspect Wiki — Sign-in required</title><main><h1>ProInspect Wiki</h1><h2>Sign-in could not be verified</h2><p>Restart your Cloudflare Access session and sign in again.</p><p><a href="/cdn-cgi/access/logout">Restart secure sign-in</a></p></main></html>',401,{'Content-Type':'text/html; charset=utf-8'});
+ }
  if(request.method==='POST'&&request.headers.get('origin')!==ORIGIN)return response('Invalid request origin.',403);
  if(!['GET','POST'].includes(request.method))return response('Method not allowed.',405);
  const h=new Headers(request.headers);h.delete('x-wiki-verified-email');h.delete('cf-access-jwt-assertion');h.delete('cookie');h.set('x-wiki-verified-email',email);
